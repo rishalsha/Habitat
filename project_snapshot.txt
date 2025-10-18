@@ -1,0 +1,1037 @@
+### `pubspec.yaml`
+
+```yaml
+name: habitat
+description: "A smart home control application."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.3 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.2
+  http: ^1.2.1
+  shared_preferences: ^2.2.3
+  flutter_spinkit: ^5.2.1
+  home_widget: ^0.8.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_launcher_icons: "^0.13.1"
+
+flutter_launcher_icons:
+  android: "launcher_icon"
+  ios: true
+  image_path: "assets/icon.png"
+
+flutter:
+  uses-material-design: true
+```
+
+---
+
+### `lib/models.dart`
+
+```dart
+import 'dart:convert';
+
+class Relay {
+  String name;
+  int powerIndex;
+  bool isOn = false; // Runtime state, not persisted
+
+  Relay({required this.name, required this.powerIndex});
+
+  // For JSON serialization for storage
+  Map<String, dynamic> toJson() => {'name': name, 'powerIndex': powerIndex};
+
+  factory Relay.fromJson(Map<String, dynamic> json) {
+    return Relay(
+      name: json['name'],
+      powerIndex: json['powerIndex'],
+    );
+  }
+}
+
+class Device {
+  String id;
+  String name;
+  String ip;
+  List<Relay> relays;
+
+  Device({required this.id, required this.name, required this.ip, required this.relays});
+
+  // For JSON serialization for storage
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'ip': ip,
+        'relays': relays.map((r) => r.toJson()).toList(),
+      };
+
+  factory Device.fromJson(Map<String, dynamic> json) {
+    var relaysFromJson = json['relays'] as List;
+    List<Relay> relayList = relaysFromJson.map((r) => Relay.fromJson(r)).toList();
+    return Device(
+      id: json['id'] ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      name: json['name'],
+      ip: json['ip'],
+      relays: relayList,
+    );
+  }
+}
+
+// Helper to get a default list of devices
+List<Device> getDefaultDevices() {
+  return [
+    Device(
+      id: 'room_device',
+      name: 'Room',
+      ip: '192.168.1.200',
+      relays: [
+        Relay(name: 'Fan', powerIndex: 1),
+        Relay(name: 'Light', powerIndex: 2),
+        Relay(name: 'Tube', powerIndex: 3),
+      ],
+    ),
+    Device(
+      id: 'hall_device',
+      name: 'Hall',
+      ip: '192.168.1.85',
+      relays: [
+        Relay(name: 'Fan', powerIndex: 1),
+        Relay(name: 'Light', powerIndex: 2),
+        Relay(name: 'Gate Light', powerIndex: 3),
+        Relay(name: 'Tube Light', powerIndex: 4),
+      ],
+    ),
+  ];
+}
+
+// Helper to encode a list of devices to a JSON string
+String encodeDevices(List<Device> devices) {
+  return json.encode(devices.map((d) => d.toJson()).toList());
+}
+
+// Helper to decode a JSON string into a list of devices
+List<Device> decodeDevices(String jsonString) {
+  try {
+    final decoded = json.decode(jsonString) as List;
+    return decoded.map((d) => Device.fromJson(d)).toList();
+  } catch (e) {
+    return [];
+  }
+}
+```
+
+---
+
+### `lib/settings_screen.dart`
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'models.dart';
+
+// --- Screen to list all configured devices ---
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  List<Device> _devices = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDevices();
+  }
+
+  Future<void> _loadDevices() async {
+    final prefs = await SharedPreferences.getInstance();
+    final devicesJson = prefs.getString('devices');
+    if (devicesJson != null) {
+      setState(() {
+        _devices = decodeDevices(devicesJson);
+      });
+    } else {
+      setState(() {
+        _devices = getDefaultDevices();
+      });
+    }
+  }
+
+  Future<void> _saveDevices() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('devices', encodeDevices(_devices));
+  }
+
+  void _addDevice() async {
+    final newDevice = await Navigator.push<Device>(
+      context,
+      MaterialPageRoute(builder: (context) => const DeviceEditScreen()),
+    );
+    if (newDevice != null) {
+      setState(() {
+        _devices.add(newDevice);
+      });
+      await _saveDevices();
+    }
+  }
+
+  void _editDevice(int index) async {
+    final updatedDevice = await Navigator.push<Device>(
+      context,
+      MaterialPageRoute(builder: (context) => DeviceEditScreen(device: _devices[index])),
+    );
+    if (updatedDevice != null) {
+      setState(() {
+        _devices[index] = updatedDevice;
+      });
+      await _saveDevices();
+    }
+  }
+
+  void _deleteDevice(int index) {
+    setState(() {
+      _devices.removeAt(index);
+    });
+    _saveDevices();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Manage Devices'),
+        leading: BackButton(onPressed: () => Navigator.pop(context, true)),
+      ),
+      body: ListView.builder(
+        itemCount: _devices.length,
+        itemBuilder: (context, index) {
+          final device = _devices[index];
+          return ListTile(
+            title: Text(device.name),
+            subtitle: Text(device.ip),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(icon: const Icon(Icons.edit), onPressed: () => _editDevice(index)),
+                IconButton(icon: const Icon(Icons.delete), onPressed: () => _deleteDevice(index)),
+              ],
+            ),
+          );
+        },
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: _addDevice,
+        child: const Icon(Icons.add),
+      ),
+    );
+  }
+}
+
+// --- Screen to add or edit a single device and its relays ---
+class DeviceEditScreen extends StatefulWidget {
+  final Device? device;
+
+  const DeviceEditScreen({super.key, this.device});
+
+  @override
+  State<DeviceEditScreen> createState() => _DeviceEditScreenState();
+}
+
+class _DeviceEditScreenState extends State<DeviceEditScreen> {
+  final _formKey = GlobalKey<FormState>();
+  late String _deviceName;
+  late String _deviceIp;
+  late List<Relay> _relays;
+
+  @override
+  void initState() {
+    super.initState();
+    _deviceName = widget.device?.name ?? '';
+    _deviceIp = widget.device?.ip ?? '';
+    _relays = widget.device?.relays.map((r) => Relay(name: r.name, powerIndex: r.powerIndex)).toList() ?? [];
+  }
+
+  void _addRelay() {
+    setState(() {
+      _relays.add(Relay(name: '', powerIndex: _relays.length + 1));
+    });
+  }
+
+  void _removeRelay(int index) {
+    setState(() {
+      _relays.removeAt(index);
+    });
+  }
+
+  void _saveDevice() {
+    if (_formKey.currentState!.validate()) {
+      _formKey.currentState!.save();
+      final deviceId = widget.device?.id ?? DateTime.now().millisecondsSinceEpoch.toString();
+      final newDevice = Device(id: deviceId, name: _deviceName, ip: _deviceIp, relays: _relays);
+      Navigator.pop(context, newDevice);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.device == null ? 'Add Device' : 'Edit Device'),
+        actions: [IconButton(icon: const Icon(Icons.save), onPressed: _saveDevice)],
+      ),
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16.0),
+          children: [
+            TextFormField(
+              initialValue: _deviceName,
+              decoration: const InputDecoration(labelText: 'Device Name'),
+              validator: (value) => value!.isEmpty ? 'Please enter a name' : null,
+              onSaved: (value) => _deviceName = value!,
+            ),
+            TextFormField(
+              initialValue: _deviceIp,
+              decoration: const InputDecoration(labelText: 'IP Address'),
+              validator: (value) => value!.isEmpty ? 'Please enter an IP address' : null,
+              onSaved: (value) => _deviceIp = value!,
+            ),
+            const SizedBox(height: 20),
+            Text('Relays', style: Theme.of(context).textTheme.titleLarge),
+            ..._relays.asMap().entries.map((entry) {
+              int index = entry.key;
+              Relay relay = entry.value;
+              return Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      initialValue: relay.name,
+                      decoration: const InputDecoration(labelText: 'Relay Name'),
+                      onChanged: (value) => relay.name = value,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextFormField(
+                      initialValue: relay.powerIndex.toString(),
+                      decoration: const InputDecoration(labelText: 'Power Index'),
+                      keyboardType: TextInputType.number,
+                      onChanged: (value) => relay.powerIndex = int.tryParse(value) ?? 0,
+                    ),
+                  ),
+                  IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelay(index)),
+                ],
+              );
+            }).toList(),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              onPressed: _addRelay,
+              icon: const Icon(Icons.add),
+              label: const Text('Add Relay'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+---
+
+### `lib/main.dart`
+
+```dart
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_spinkit/flutter_spinkit.dart';
+import 'package:home_widget/home_widget.dart';
+
+import 'models.dart';
+import 'settings_screen.dart';
+
+// --- Background Callback ---
+@pragma("vm:entry-point")
+void backgroundCallback(Uri? uri) async {
+  if (uri?.host == 'click') {
+    final widgetId = int.tryParse(uri?.queryParameters['widgetId'] ?? '');
+    if (widgetId == null) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final relayJson = prefs.getString('widget_relay_json_$widgetId');
+    if (relayJson == null) return;
+
+    final relayInfo = json.decode(relayJson);
+    final deviceId = relayInfo['deviceId'];
+    final powerIndex = relayInfo['powerIndex'];
+
+    final devicesJson = prefs.getString('devices');
+    if (devicesJson == null) return;
+
+    final devices = decodeDevices(devicesJson);
+    final device = devices.firstWhere((d) => d.id == deviceId, orElse: () => Device(id: '', name: '', ip: '', relays: []));
+    if (device.ip.isEmpty) return;
+
+    // Toggle the device
+    try {
+      await http.get(Uri.parse('http://${device.ip}/cm?cmnd=Power$powerIndex%20TOGGLE')).timeout(const Duration(seconds: 3));
+    } catch (e) {
+      // Can't show UI from background. Could log to a file if needed.
+    }
+
+    // Fetch new state and update widget
+    try {
+      final response = await http.get(Uri.parse('http://${device.ip}/cm?cmnd=Power$powerIndex')).timeout(const Duration(seconds: 3));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        final newState = data['POWER$powerIndex'] == 'ON';
+        await HomeWidget.saveWidgetData<bool>('widget_relay_state_$widgetId', newState);
+        await HomeWidget.updateWidget(name: 'AppWidgetProvider', iOSName: 'AppWidgetProvider');
+      }
+    } catch (e) {
+      // Ignore
+    }
+  }
+}
+
+// --- Main App ---
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  HomeWidget.registerBackgroundCallback(backgroundCallback);
+  runApp(const SmartControlApp());
+}
+
+class SmartControlApp extends StatelessWidget {
+  const SmartControlApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Habitat',
+      theme: ThemeData(
+        primarySwatch: Colors.indigo,
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF121212),
+        cardColor: const Color(0xFF1E1E1E),
+      ),
+      routes: {
+        '/': (context) => const HomeScreen(),
+        '/settings': (context) => const SettingsScreen(),
+      },
+      onGenerateRoute: (settings) {
+        if (settings.name?.startsWith('/widget-config') == true) {
+          final uri = Uri.parse(settings.name!);
+          final widgetId = uri.queryParameters['widgetId'];
+          return MaterialPageRoute(
+            builder: (context) {
+              return WidgetConfigurationScreen(widgetId: widgetId);
+            },
+          );
+        }
+        return null;
+      },
+      initialRoute: '/',
+    );
+  }
+}
+
+// --- Home Screen ---
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  List<Device> _devices = [];
+  bool _isLoading = true;
+  String? _errorMessage;
+
+  final Map<String, IconData> _icons = {
+    'fan': Icons.air,
+    'light': Icons.lightbulb_outline,
+    'tube': Icons.light_mode_outlined,
+    'gate': Icons.garage_outlined,
+    'default': Icons.power_settings_new,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDevicesAndFetchStates();
+  }
+
+  IconData _getIconForRelay(String relayName) {
+    final lowerCaseName = relayName.toLowerCase();
+    if (lowerCaseName.contains('fan')) return _icons['fan']!;
+    if (lowerCaseName.contains('gate')) return _icons['gate']!;
+    if (lowerCaseName.contains('tube')) return _icons['tube']!;
+    if (lowerCaseName.contains('light')) return _icons['light']!;
+    return _icons['default']!;
+  }
+
+  Future<void> _loadDevicesAndFetchStates() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    final prefs = await SharedPreferences.getInstance();
+    final devicesJson = prefs.getString('devices');
+
+    if (devicesJson != null && devicesJson.isNotEmpty) {
+      _devices = decodeDevices(devicesJson);
+    } else {
+      _devices = getDefaultDevices();
+      await prefs.setString('devices', encodeDevices(_devices));
+    }
+
+    await _fetchAllStates();
+    if (mounted) {
+      setState(() {
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _fetchAllStates() async {
+    final futures = <Future>[];
+    for (var device in _devices) {
+      for (var relay in device.relays) {
+        futures.add(_fetchState(device, relay));
+      }
+    }
+    try {
+      await Future.wait(futures);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = "Failed to fetch states. Check IPs or network.";
+        });
+      }
+    }
+  }
+
+  Future<void> _fetchState(Device device, Relay relay) async {
+    try {
+      final response = await http.get(Uri.parse('http://${device.ip}/cm?cmnd=Power${relay.powerIndex}')).timeout(const Duration(seconds: 3));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (mounted) {
+          setState(() {
+            relay.isOn = data['POWER${relay.powerIndex}'] == 'ON';
+          });
+        }
+      }
+    } catch (e) {
+      return Future.error(e);
+    }
+  }
+
+  Future<void> _toggleState(Device device, Relay relay) async {
+    try {
+      setState(() {
+        relay.isOn = !relay.isOn;
+      });
+      await http.get(Uri.parse('http://${device.ip}/cm?cmnd=Power${relay.powerIndex}%20TOGGLE')).timeout(const Duration(seconds: 3));
+      await _fetchState(device, relay);
+    } catch (e) {
+      final errorMsg = "Failed to toggle ${relay.name}.";
+      if (mounted) {
+        setState(() {
+          _errorMessage = errorMsg;
+          relay.isOn = !relay.isOn;
+        });
+        ScaffoldMessenger.of(context)..removeCurrentSnackBar()..showSnackBar(SnackBar(content: Text(errorMsg), backgroundColor: Colors.red));
+      }
+    }
+  }
+
+  void _navigateToSettings() async {
+    final result = await Navigator.pushNamed(context, '/settings');
+    if (result == true && mounted) {
+      _loadDevicesAndFetchStates();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Habitat'),
+        actions: [
+          IconButton(icon: const Icon(Icons.settings), onPressed: _navigateToSettings),
+          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadDevicesAndFetchStates),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: SpinKitFadingCircle(color: Colors.white, size: 50.0))
+          : RefreshIndicator(
+              onRefresh: _loadDevicesAndFetchStates,
+              child: ListView(
+                padding: const EdgeInsets.all(8.0),
+                children: [
+                  if (_errorMessage != null)
+                    Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: Text(_errorMessage!, style: const TextStyle(color: Colors.red, fontSize: 16)),
+                    ),
+                  ..._devices.map((device) => _buildDeviceCard(device)).toList(),
+                ],
+              ),
+            ),
+    );
+  }
+
+  Widget _buildDeviceCard(Device device) {
+    return Card(
+      elevation: 4,
+      child: ExpansionTile(
+        title: Text(device.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        subtitle: Text('IP: ${device.ip}'),
+        leading: Icon(device.name.toLowerCase().contains('room') ? Icons.king_bed_outlined : Icons.living_outlined),
+        initiallyExpanded: true,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Wrap(
+              spacing: 16.0,
+              runSpacing: 16.0,
+              alignment: WrapAlignment.center,
+              children: device.relays.map((relay) {
+                return _buildDeviceControl(relay.name, _getIconForRelay(relay.name), relay.isOn, () => _toggleState(device, relay));
+              }).toList(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeviceControl(String name, IconData icon, bool isOn, VoidCallback onTap) {
+    final color = isOn ? Colors.amber : Colors.grey[600];
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        width: 100,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Theme.of(context).cardColor.withOpacity(0.5),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color!, width: 1.5),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 40, color: color),
+            const SizedBox(height: 8),
+            Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// --- Widget Configuration Screen ---
+class WidgetConfigurationScreen extends StatefulWidget {
+  final String? widgetId;
+  const WidgetConfigurationScreen({super.key, this.widgetId});
+
+  @override
+  State<WidgetConfigurationScreen> createState() => _WidgetConfigurationScreenState();
+}
+
+class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
+  static const platform = MethodChannel('com.example.habitat/widget_config');
+  List<Device> _devices = [];
+  int? _widgetId;
+
+  @override
+  void initState() {
+    super.initState();
+    _widgetId = int.tryParse(widget.widgetId ?? '');
+    _loadDevices();
+  }
+
+  Future<void> _loadDevices() async {
+    final prefs = await SharedPreferences.getInstance();
+    final devicesJson = prefs.getString('devices');
+    setState(() {
+      _devices = (devicesJson != null) ? decodeDevices(devicesJson) : getDefaultDevices();
+    });
+  }
+
+  Future<void> _selectRelay(Device device, Relay relay) async {
+    if (_widgetId == null) return;
+
+    final relayInfo = {
+      'deviceId': device.id,
+      'powerIndex': relay.powerIndex,
+    };
+
+    try {
+      // Pass all data back to the native activity to save and update the widget
+      await platform.invokeMethod('close', {
+        'widgetId': _widgetId,
+        'relayName': relay.name,
+        'isOn': relay.isOn,
+        'relayJson': json.encode(relayInfo),
+      });
+    } on PlatformException {
+      // Handle error if needed
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Configure Widget')),
+      body: _devices.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : ListView.builder(
+              itemCount: _devices.length,
+              itemBuilder: (context, deviceIndex) {
+                final device = _devices[deviceIndex];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Text(device.name, style: Theme.of(context).textTheme.titleLarge),
+                    ),
+                    ...device.relays.map((relay) {
+                      return ListTile(
+                        title: Text(relay.name),
+                        onTap: () => _selectRelay(device, relay),
+                      );
+                    }).toList(),
+                    const Divider(),
+                  ],
+                );
+              },
+            ),
+    );
+  }
+}
+```
+
+---
+
+### `android/app/src/main/AndroidManifest.xml`
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.smart_room">
+   <application
+        android:label="Habitat"
+        android:enableOnBackInvokedCallback="true"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. After that, this theme continues
+                 to determine the Window background behind the Flutter UI. -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- Don't delete the meta-data below.
+             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+
+        <!-- Home Screen Widget -->
+        <receiver android:name=".AppWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="WIDGET_CLICK" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/home_widget_info" />
+        </receiver>
+
+        <activity android:name=".WidgetConfigActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+```
+
+---
+
+### `android/app/src/main/res/layout/home_widget_layout.xml`
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:background="#801E1E1E"
+    android:padding="8dp">
+
+    <ImageView
+        android:id="@+id/widget_icon"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:src="@mipmap/ic_launcher" />
+
+    <TextView
+        android:id="@+id/widget_label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Device"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:layout_marginTop="4dp"/>
+
+</LinearLayout>
+```
+
+---
+
+### `android/app/src/main/res/drawable/widget_background.xml`
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#801E1E1E"/>
+    <corners android:radius="16dp"/>
+</shape>
+```
+
+---
+
+### `android/app/src/main/res/drawable/ic_bulb_on.xml`
+
+```xml
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFD700">
+  <path
+      android:fillColor="@android:color/white"
+      android:pathData="M9,21c0,0.55 0.45,1 1,1h4c0.55,0 1,-0.45 1,-1v-1H9v1zM12,2C7.86,2 4.5,5.36 4.5,9.5c0,3.82 2.66,7.05 6,7.93V19h3v-1.57c3.34,-0.88 6,-4.11 6,-7.93C19.5,5.36 16.14,2 12,2z"/>
+</vector>
+```
+
+---
+
+### `android/app/src/main/res/drawable/ic_bulb_off.xml`
+
+```xml
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#808080">
+  <path
+      android:fillColor="@android:color/white"
+      android:pathData="M9,21c0,0.55 0.45,1 1,1h4c0.55,0 1,-0.45 1,-1v-1H9v1zM12,2C7.86,2 4.5,5.36 4.5,9.5c0,3.82 2.66,7.05 6,7.93V19h3v-1.57c3.34,-0.88 6,-4.11 6,-7.93C19.5,5.36 16.14,2 12,2z"/>
+</vector>
+```
+
+---
+
+### `android/app/src/main/res/xml/home_widget_info.xml`
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="40dp"
+    android:minHeight="40dp"
+    android:updatePeriodMillis="86400000"
+    android:previewImage="@mipmap/ic_launcher"
+    android:initialLayout="@layout/home_widget_layout"
+    android:configure="com.example.smart_room.WidgetConfigActivity"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen">
+</appwidget-provider>
+```
+
+---
+
+### `android/app/src/main/kotlin/com/example/smart_room/WidgetConfigActivity.kt`
+
+```kotlin
+package com.example.smart_room
+
+import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class WidgetConfigActivity : FlutterActivity() {
+    private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    private lateinit var methodChannel: MethodChannel
+
+    companion object {
+        const val CHANNEL = "com.example.habitat/widget_config"
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        methodChannel.setMethodCallHandler { call, result ->
+            if (call.method == "close") {
+                val widgetId = call.argument<Int>("widgetId")
+                val relayName = call.argument<String>("relayName")
+                val isOn = call.argument<Boolean>("isOn")
+                val relayJson = call.argument<String>("relayJson")
+
+                if (widgetId != null && relayName != null && isOn != null && relayJson != null) {
+                    // Save the data here on the native side
+                    val prefs = context.getSharedPreferences("HomeWidgetPreferences", Context.MODE_PRIVATE).edit()
+                    prefs.putString("widget_relay_json_$widgetId", relayJson)
+                    prefs.putString("widget_relay_name_$widgetId", relayName)
+                    prefs.putBoolean("widget_relay_state_$widgetId", isOn)
+                    prefs.commit()
+
+                    // Manually trigger an update for the specific widget
+                    val intent = Intent(context, AppWidgetProvider::class.java).apply {
+                        action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(widgetId))
+                    }
+                    context.sendBroadcast(intent)
+
+                    // Set the result for the launcher
+                    val resultValue = Intent().apply {
+                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                    }
+                    setResult(Activity.RESULT_OK, resultValue)
+                } else {
+                    setResult(Activity.RESULT_CANCELED)
+                }
+                finish()
+                result.success(null)
+            } else {
+                result.notImplemented()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        appWidgetId = intent?.extras?.getInt(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+
+        val resultValue = Intent().apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+        }
+        setResult(Activity.RESULT_CANCELED, resultValue)
+    }
+
+    override fun getInitialRoute(): String {
+        return "/widget-config?widgetId=$appWidgetId"
+    }
+}
+```
+
+---
+
+### `android/app/src/main/kotlin/com/example/smart_room/HomeWidgetProvider.kt`
+
+```kotlin
+package com.example.smart_room
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.net.Uri
+import android.widget.RemoteViews
+import es.antonborri.home_widget.HomeWidgetProvider
+
+class AppWidgetProvider : HomeWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray, widgetData: SharedPreferences) {
+        appWidgetIds.forEach { widgetId ->
+            val prefs = context.getSharedPreferences("HomeWidgetPreferences", Context.MODE_PRIVATE)
+
+            val layoutId = context.resources.getIdentifier("home_widget_layout", "layout", context.packageName)
+            val widgetLabelId = context.resources.getIdentifier("widget_label", "id", context.packageName)
+            val widgetIconId = context.resources.getIdentifier("widget_icon", "id", context.packageName)
+            val widgetRootId = context.resources.getIdentifier("widget_root", "id", context.packageName)
+
+            val views = RemoteViews(context.packageName, layoutId).apply {
+                val relayName = prefs.getString("widget_relay_name_$widgetId", "Not Configured")
+                val relayIsOn = prefs.getBoolean("widget_relay_state_$widgetId", false)
+
+                setTextViewText(widgetLabelId, relayName)
+
+                val bulbOnId = context.resources.getIdentifier("ic_bulb_on", "drawable", context.packageName)
+                val bulbOffId = context.resources.getIdentifier("ic_bulb_off", "drawable", context.packageName)
+                val iconResId = if (relayIsOn) bulbOnId else bulbOffId
+                setImageViewResource(widgetIconId, iconResId)
+
+                val intent = Intent(context, AppWidgetProvider::class.java).apply {
+                    action = "WIDGET_CLICK"
+                    data = Uri.parse("home_widget://click?widgetId=$widgetId")
+                }
+                val pendingIntent = PendingIntent.getBroadcast(context, widgetId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                setOnClickPendingIntent(widgetRootId, pendingIntent)
+            }
+            appWidgetManager.updateAppWidget(widgetId, views)
+        }
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == "WIDGET_CLICK") {
+            val backgroundIntent = Intent(context, es.antonborri.home_widget.HomeWidgetBackgroundReceiver::class.java).apply {
+                action = "es.antonborri.home_widget.action.BACKGROUND"
+                data = intent.data
+            }
+            context.sendBroadcast(backgroundIntent)
+        } else {
+            super.onReceive(context, intent)
+        }
+    }
+}
+```

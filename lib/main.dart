@@ -1,15 +1,69 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_spinkit/flutter_spinkit.dart';
+import 'package:home_widget/home_widget.dart';
+import 'package:app_links/app_links.dart';
 
 import 'models.dart';
 import 'settings_screen.dart';
 
+// --- Background Callback ---
+import 'package:shared_preferences/shared_preferences.dart';
+
+@pragma('vm:entry-point')
+Future<void> backgroundCallback(Uri? uri) async {
+  if (uri == null) return;
+
+  // Example: myapp://toggle?device=room_device&relay=1
+  final deviceId = uri.queryParameters['device'];
+  final relayIndex = int.tryParse(uri.queryParameters['relay'] ?? '');
+
+  if (deviceId != null && relayIndex != null) {
+    // Load devices from shared_preferences
+    final prefs = await SharedPreferences.getInstance();
+    final devicesJson = prefs.getString('devices');
+    if (devicesJson == null) return;
+
+    final devices = decodeDevices(devicesJson);
+
+      try {
+        final device = devices.firstWhere((d) => d.id == deviceId);
+        final relay = device.relays.firstWhere((r) => r.powerIndex == relayIndex);
+
+        // Fetch current state
+        final response = await http.get(Uri.parse('http://${device.ip}/cm?cmnd=Power${relay.powerIndex}'));
+        if (response.statusCode != 200) return;
+
+        final data = json.decode(response.body);
+        final currentState = data['POWER${relay.powerIndex}'] == 'ON';
+
+        // Toggle relay
+        final newState = !currentState;
+        final cmd = newState ? 'ON' : 'OFF';
+        final url = Uri.parse('http://${device.ip}/cm?cmnd=Power${relay.powerIndex}%20$cmd');
+        await http.get(url);
+
+        // Update state locally
+        relay.isOn = newState;
+        await prefs.setString('devices', encodeDevices(devices));
+      } catch (e) {
+        // Device or relay not found
+        return;
+      }
+  }
+}
+
 // --- Main App ---
-void main() => runApp(const SmartControlApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  HomeWidget.setAppGroupId('group.smart_room');
+  HomeWidget.registerBackgroundCallback(backgroundCallback);
+  runApp(const SmartControlApp());
+}
 
 class SmartControlApp extends StatelessWidget {
   const SmartControlApp({super.key});
@@ -17,14 +71,30 @@ class SmartControlApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Smart Control',
+      title: 'Habitat',
       theme: ThemeData(
         primarySwatch: Colors.indigo,
         brightness: Brightness.dark,
         scaffoldBackgroundColor: const Color(0xFF121212),
         cardColor: const Color(0xFF1E1E1E),
       ),
-      home: const HomeScreen(),
+      routes: {
+        '/': (context) => const HomeScreen(),
+        '/settings': (context) => const SettingsScreen(),
+      },
+      onGenerateRoute: (settings) {
+        if (settings.name?.startsWith('/widget-config') == true) {
+          final uri = Uri.parse(settings.name!);
+          final widgetId = uri.queryParameters['widgetId'];
+          return MaterialPageRoute(
+            builder: (context) {
+              return WidgetConfigurationScreen(widgetId: widgetId);
+            },
+          );
+        }
+        return null;
+      },
+      initialRoute: '/',
     );
   }
 }
@@ -50,10 +120,34 @@ class _HomeScreenState extends State<HomeScreen> {
     'default': Icons.power_settings_new,
   };
 
+  late AppLinks _appLinks;
+  StreamSubscription<Uri>? _linkSubscription;
+
   @override
   void initState() {
     super.initState();
     _loadDevicesAndFetchStates();
+    _initAppLinks();
+  }
+
+  @override
+  void dispose() {
+    _linkSubscription?.cancel();
+    super.dispose();
+  }
+
+  void _initAppLinks() {
+    _appLinks = AppLinks();
+
+    _linkSubscription = _appLinks.uriLinkStream.listen((uri) {
+      _handleUri(uri);
+    });
+  }
+
+  void _handleUri(Uri uri) {
+    if (uri.host == 'click') {
+      backgroundCallback(uri);
+    }
   }
 
   IconData _getIconForRelay(String relayName) {
@@ -78,7 +172,6 @@ class _HomeScreenState extends State<HomeScreen> {
       _devices = decodeDevices(devicesJson);
     } else {
       _devices = getDefaultDevices();
-      // Save default devices for the first time
       await prefs.setString('devices', encodeDevices(_devices));
     }
 
@@ -132,11 +225,11 @@ class _HomeScreenState extends State<HomeScreen> {
       await http.get(Uri.parse('http://${device.ip}/cm?cmnd=Power${relay.powerIndex}%20TOGGLE')).timeout(const Duration(seconds: 3));
       await _fetchState(device, relay);
     } catch (e) {
+      final errorMsg = "Failed to toggle ${relay.name}.";
       if (mounted) {
-        final errorMsg = "Failed to toggle ${relay.name}.";
         setState(() {
           _errorMessage = errorMsg;
-          relay.isOn = !relay.isOn; // Revert optimistic update
+          relay.isOn = !relay.isOn;
         });
         ScaffoldMessenger.of(context)..removeCurrentSnackBar()..showSnackBar(SnackBar(content: Text(errorMsg), backgroundColor: Colors.red));
       }
@@ -144,10 +237,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _navigateToSettings() async {
-    final result = await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => const SettingsScreen()),
-    );
+    final result = await Navigator.pushNamed(context, '/settings');
     if (result == true && mounted) {
       _loadDevicesAndFetchStates();
     }
@@ -157,16 +247,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Smart Control'),
+        title: const Text('Habitat'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.settings),
-            onPressed: _navigateToSettings,
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadDevicesAndFetchStates,
-          ),
+          IconButton(icon: const Icon(Icons.settings), onPressed: _navigateToSettings),
+          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadDevicesAndFetchStates),
         ],
       ),
       body: _isLoading
@@ -235,6 +319,121 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+// --- Widget Configuration Screen ---
+class WidgetConfigurationScreen extends StatefulWidget {
+  final String? widgetId;
+  const WidgetConfigurationScreen({super.key, this.widgetId});
+
+  @override
+  State<WidgetConfigurationScreen> createState() => _WidgetConfigurationScreenState();
+}
+
+class _WidgetConfigurationScreenState extends State<WidgetConfigurationScreen> {
+  static const platform = MethodChannel('com.example.habitat/widget_config');
+  List<Device> _devices = [];
+  int? _widgetId;
+
+  @override
+  void initState() {
+    super.initState();
+    _widgetId = int.tryParse(widget.widgetId ?? '');
+    if (_widgetId == null || _widgetId == 0) {
+      print("HabitatWidget Error: Invalid widget ID received in configuration screen.");
+    } else {
+      print("HabitatWidget: Configuring widget with ID: $_widgetId");
+      _loadDevices();
+    }
+  }
+
+  Future<void> _loadDevices() async {
+    print("HabitatWidget: _loadDevices called.");
+    final prefs = await SharedPreferences.getInstance();
+    final devicesJson = prefs.getString('devices');
+
+    print("HabitatWidget: Read 'devices' JSON from SharedPreferences: $devicesJson");
+
+    if (devicesJson == null || devicesJson.isEmpty) {
+      print("HabitatWidget: No devices found in SharedPreferences, loading defaults.");
+      setState(() {
+        _devices = getDefaultDevices();
+      });
+      return;
+    }
+
+    try {
+      final decoded = json.decode(devicesJson) as List;
+      if (decoded.isEmpty) {
+        print("HabitatWidget: Decoded device list is empty, loading defaults.");
+        setState(() {
+          _devices = getDefaultDevices();
+        });
+      } else {
+        print("HabitatWidget: Successfully decoded ${decoded.length} devices.");
+        setState(() {
+          _devices = decoded.map((d) => Device.fromJson(d)).toList();
+        });
+      }
+    } catch (e) {
+      print("HabitatWidget: Error decoding devices JSON: $e. Loading default devices.");
+      setState(() {
+        _devices = getDefaultDevices();
+      });
+    }
+  }
+
+  Future<void> _selectRelay(Device device, Relay relay) async {
+    if (_widgetId == null) return;
+
+    final relayInfo = {
+      'deviceId': device.id,
+      'powerIndex': relay.powerIndex,
+    };
+
+    try {
+      // Pass all data back to the native activity to save and update the widget
+      await platform.invokeMethod('close', {
+        'widgetId': _widgetId,
+        'relayName': relay.name,
+        'isOn': relay.isOn,
+        'relayJson': json.encode(relayInfo),
+      });
+    } on PlatformException {
+      // Handle error if needed
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Configure Widget')),
+      body: _devices.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : ListView.builder(
+              itemCount: _devices.length,
+              itemBuilder: (context, deviceIndex) {
+                final device = _devices[deviceIndex];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Text(device.name, style: Theme.of(context).textTheme.titleLarge),
+                    ),
+                    ...device.relays.map((relay) {
+                      return ListTile(
+                        title: Text(relay.name),
+                        onTap: () => _selectRelay(device, relay),
+                      );
+                    }).toList(),
+                    const Divider(),
+                  ],
+                );
+              },
+            ),
     );
   }
 }
